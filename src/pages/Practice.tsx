@@ -3,6 +3,12 @@ import { useState, useEffect } from "react";
 import { useVideos } from "../lib/videos";
 import { useWebVideoPlayer } from "../hooks/useWebVideoPlayer";
 import { VideoPlaybackControls } from "../components/VideoPlaybackControls";
+import {
+  getDancerFacingAtTime,
+  shouldMirrorVideo,
+  upsertDancerFacingChange,
+  type DancerFacing,
+} from "../lib/dancerFacing";
 import { TagsInput } from "../components/TagsInput";
 
 import "./Practice.css";
@@ -93,6 +99,33 @@ export default function Practice() {
 
   if (!video) return <div>Video not found</div>;
 
+  const dancerFacing = getDancerFacingAtTime(
+    video.dancerFacingChanges,
+    player.currentTime,
+  );
+  const effectiveMirrored = shouldMirrorVideo(mirrored, dancerFacing);
+
+  const markDancerFacing = (facing: DancerFacing, time: number) => {
+    updateVideo(video.id, {
+      dancerFacingChanges: upsertDancerFacingChange(
+        video.dancerFacingChanges,
+        {
+          id: crypto.randomUUID(),
+          time,
+          facing,
+        },
+      ),
+    });
+  };
+
+  const removeDancerFacingChange = (changeId: string) => {
+    updateVideo(video.id, {
+      dancerFacingChanges: video.dancerFacingChanges.filter(
+        (change) => change.id !== changeId,
+      ),
+    });
+  };
+
   const handleDelete = async () => {
     if (confirm("Are you sure you want to delete this video?")) {
       await deleteVideo(video.id);
@@ -173,7 +206,7 @@ export default function Practice() {
               preload="auto"
               playsInline
               className="practice-video"
-              style={{ transform: mirrored ? 'scaleX(-1)' : 'none' }}
+              style={{ transform: effectiveMirrored ? 'scaleX(-1)' : 'none' }}
             />
           </div>
           
@@ -182,6 +215,8 @@ export default function Practice() {
             video={video}
             mirrored={mirrored}
             onMirroredChange={(m) => { setMirrored(m); updateVideo(video.id, { mirrored: m }); }}
+            onMarkDancerFacing={markDancerFacing}
+            onRemoveDancerFacingChange={removeDancerFacingChange}
             showTapBpm={isEditingTitle}
             onBpmChange={(bpm) => updateVideo(video.id, { bpm, countSeconds: 60 / bpm })}
             onAddBookmark={(time) => {

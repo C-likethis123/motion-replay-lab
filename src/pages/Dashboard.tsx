@@ -54,6 +54,7 @@ export default function Dashboard() {
           sections: [],
           labels: [],
           mirrored: false,
+          dancerFacingChanges: [],
         }, file);
       } catch (err) {
         console.error("Failed to import video:", err);

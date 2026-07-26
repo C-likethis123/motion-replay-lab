@@ -349,7 +349,13 @@ async function syncRecordFromMetadata(metadata: VideoMetadata): Promise<SyncVide
 }
 
 function metadataFromRecord(record: SyncVideoRecord): VideoMetadata {
-  return { ...record, thumbnailUri: null, bpmDetectionStatus: "idle", bpmDetectionError: undefined };
+  return {
+    ...record,
+    dancerFacingChanges: record.dancerFacingChanges ?? [],
+    thumbnailUri: null,
+    bpmDetectionStatus: "idle",
+    bpmDetectionError: undefined,
+  };
 }
 
 function encodeChunk(sequence: number, payload: ArrayBuffer) {

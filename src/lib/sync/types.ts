@@ -1,6 +1,7 @@
 import type { BpmSource, PracticeSection, SyncRevision } from "../db";
+import type { DancerFacingChange } from "../dancerFacing";
 
-export const SYNC_PROTOCOL_VERSION = 1;
+export const SYNC_PROTOCOL_VERSION = 2;
 export const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export type SyncVideoRecord = {
@@ -16,6 +17,7 @@ export type SyncVideoRecord = {
   labels: string[];
   teacher?: string;
   mirrored: boolean;
+  dancerFacingChanges: DancerFacingChange[];
   media: {
     fileName: string;
     mimeType: string;

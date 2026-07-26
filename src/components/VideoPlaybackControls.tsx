@@ -5,6 +5,11 @@ import { TapToBpmControl } from "./TapToBpmControl";
 import { formatTime } from "../lib/bpm";
 import type { DanceVideo } from "../lib/videos";
 import type { WebVideoPlayer } from "../hooks/useWebVideoPlayer";
+import {
+  findDancerFacingChangeNearTime,
+  getDancerFacingAtTime,
+  type DancerFacing,
+} from "../lib/dancerFacing";
 import "./VideoPlaybackControls.css";
 import { TimelineMarkers } from "./TimelineMarkers";
 
@@ -13,6 +18,8 @@ type VideoPlaybackControlsProps = {
   video: DanceVideo;
   mirrored: boolean;
   onMirroredChange: (mirrored: boolean) => void;
+  onMarkDancerFacing: (facing: DancerFacing, time: number) => void;
+  onRemoveDancerFacingChange: (id: string) => void;
 
   showTapBpm?: boolean;
   onBpmChange?: (bpm: number) => void;
@@ -24,11 +31,22 @@ export const VideoPlaybackControls = memo(function VideoPlaybackControls({
   video,
   mirrored,
   onMirroredChange,
+  onMarkDancerFacing,
+  onRemoveDancerFacingChange,
   showTapBpm = false,
   onBpmChange,
   onAddBookmark,
 }: VideoPlaybackControlsProps) {
   const { currentTime, isPlaying, duration } = player;
+  const dancerFacing = getDancerFacingAtTime(
+    video.dancerFacingChanges,
+    currentTime,
+  );
+  const nearbyFacingChange = findDancerFacingChangeNearTime(
+    video.dancerFacingChanges,
+    currentTime,
+  );
+  const markerTime = Math.round(currentTime * 100) / 100;
 
   const jumpCounts = useCallback((counts: number) => {
     if (!video.countSeconds) return;
@@ -59,7 +77,12 @@ export const VideoPlaybackControls = memo(function VideoPlaybackControls({
           <span>{formatTime(duration)}</span>
         </div>
         <div className="slider-wrapper">
-          <TimelineMarkers sections={video.sections} duration={duration} onSeek={seek} />
+          <TimelineMarkers
+            sections={video.sections}
+            dancerFacingChanges={video.dancerFacingChanges}
+            duration={duration}
+            onSeek={seek}
+          />
           <input
             type="range"
             className="progress-slider"
@@ -75,12 +98,12 @@ export const VideoPlaybackControls = memo(function VideoPlaybackControls({
         <div className="mirror-speed-group">
           <label className="mirror-toggle">
             <FlipHorizontal size={18} />
-            <span>Mirror</span>
+            <span>Mirror front view</span>
             <input
               type="checkbox"
               checked={mirrored}
               onChange={(e) => onMirroredChange(e.target.checked)}
-              aria-label="Mirror video"
+              aria-label="Mirror video when dancer faces front"
             />
           </label>
 
@@ -96,6 +119,35 @@ export const VideoPlaybackControls = memo(function VideoPlaybackControls({
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="facing-controls" aria-label="Dancer view markers">
+          <span className="facing-status">
+            View: {dancerFacing === "front" ? "Front" : "Back"}
+          </span>
+          <button
+            type="button"
+            className={`facing-button ${dancerFacing === "front" ? "active" : ""}`}
+            onClick={() => onMarkDancerFacing("front", markerTime)}
+          >
+            Mark front
+          </button>
+          <button
+            type="button"
+            className={`facing-button ${dancerFacing === "back" ? "active" : ""}`}
+            onClick={() => onMarkDancerFacing("back", markerTime)}
+          >
+            Mark back
+          </button>
+          {nearbyFacingChange && (
+            <button
+              type="button"
+              className="facing-button"
+              onClick={() => onRemoveDancerFacingChange(nearbyFacingChange.id)}
+            >
+              Remove marker
+            </button>
+          )}
         </div>
 
         <div className="controls-group">

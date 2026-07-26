@@ -12,6 +12,7 @@ import { db, type VideoMetadata, type PracticeSection, type BpmSource, type BpmD
 import { estimateBpm, deriveDetectedBpmTiming } from "./bpm";
 import { cleanupAbandonedTransfers, dataUrlToBlob, getOrCreateDevice, sha256Blob } from "./sync/storage";
 import { generateVideoThumbnail } from "./videoThumbnails";
+import type { DancerFacingChange } from "./dancerFacing";
 
 export type DanceVideo = {
   id: string;
@@ -30,6 +31,7 @@ export type DanceVideo = {
   labels: string[];
   teacher?: string;
   mirrored: boolean;
+  dancerFacingChanges: DancerFacingChange[];
 };
 
 type VideoInput = Omit<DanceVideo, "id" | "sourceUri">;

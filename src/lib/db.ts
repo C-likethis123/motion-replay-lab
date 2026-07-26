@@ -1,4 +1,5 @@
 import Dexie, { type Table } from "dexie";
+import type { DancerFacingChange } from "./dancerFacing";
 
 export type PracticeSection = {
   id: string;
@@ -46,6 +47,7 @@ export interface VideoMetadata {
   labels: string[];
   teacher?: string;
   mirrored: boolean;
+  dancerFacingChanges: DancerFacingChange[];
   media?: MediaDescriptor;
   thumbnail?: ThumbnailDescriptor;
   revision: SyncRevision;
@@ -141,6 +143,19 @@ export class DanceReplayDB extends Dexie {
         video.mirrored = video.mirrored ?? false;
         video.revision = video.revision ?? { counter: 1, deviceId: "legacy" };
         video.updatedAt = video.updatedAt ?? now;
+      });
+    });
+    this.version(5).stores({
+      videos: "id, title, bpm, bpmSource, countSeconds, bpmDetectionStatus, updatedAt, deletedAt, revision.deviceId",
+      videoBlobs: "id",
+      thumbnailBlobs: "id",
+      devices: "id, deviceId",
+      syncPeers: "id, lastSyncAt",
+      syncTransfers: "id, videoId, updatedAt",
+      syncChunks: "[transferId+sequence], transferId",
+    }).upgrade(async (tx) => {
+      await tx.table("videos").toCollection().modify((video) => {
+        video.dancerFacingChanges = video.dancerFacingChanges ?? [];
       });
     });
   }
