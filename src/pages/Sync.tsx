@@ -7,9 +7,19 @@ import {
   PairingConnection,
   type PairingState,
 } from "../lib/sync/pairing";
-import { compareSyncManifests, createSyncManifest } from "../lib/sync/manifest";
+import {
+  compareSyncManifests,
+  createPullSyncKey,
+  createSyncManifest,
+  createSyncVideoRequest,
+} from "../lib/sync/manifest";
 import { SyncTransferEngine } from "../lib/sync/transfer";
-import type { SyncComparisonItem, SyncManifestEntry, SyncTransferProgress } from "../lib/sync/types";
+import {
+  SYNC_PROTOCOL_VERSION,
+  type SyncComparisonItem,
+  type SyncManifestEntry,
+  type SyncTransferProgress,
+} from "../lib/sync/types";
 import "./Sync.css";
 
 const initialState: PairingState = {
@@ -198,7 +208,7 @@ export default function Sync() {
     setLocalManifest(manifest);
     connection.current.sendControl({
       type: "manifest",
-      protocolVersion: 1,
+      protocolVersion: SYNC_PROTOCOL_VERSION,
       entries: manifest,
     });
     manifestSent.current = true;
@@ -220,9 +230,6 @@ export default function Sync() {
     const engine = new SyncTransferEngine(connection.current, {
       onProgress: setProgress,
       onComplete: () => {
-        manifestSent.current = false;
-        setLocalManifest(null);
-        setRemoteManifest(null);
         void sendManifest().catch((caught) => {
           setError(caught instanceof Error ? caught.message : String(caught));
         });
@@ -278,19 +285,21 @@ export default function Sync() {
   const connectionMessage = getConnectionMessage(state.status);
 
   const requestChanges = useCallback(() => {
-    const ids = comparison.filter((item) => item.direction === "pull").map((item) => item.id);
-    if (ids.length === 0) return;
+    const requests = comparison
+      .filter((item) => item.direction === "pull")
+      .map((item) => createSyncVideoRequest(item.id, localManifest));
+    if (requests.length === 0) return;
     setError(null);
-    transferEngine.current?.requestVideos(ids);
-  }, [comparison]);
+    transferEngine.current?.requestVideos(requests);
+  }, [comparison, localManifest]);
 
   const resolveConflict = useCallback((videoId: string, keepThisDevice: boolean) => {
     setError(null);
     const action = keepThisDevice
-      ? transferEngine.current?.sendVideos([videoId])
-      : Promise.resolve(transferEngine.current?.requestVideos([videoId]));
+      ? transferEngine.current?.sendVideos([createSyncVideoRequest(videoId, remoteManifest)])
+      : Promise.resolve(transferEngine.current?.requestVideos([createSyncVideoRequest(videoId, localManifest)]));
     void action?.catch((caught) => setError(caught instanceof Error ? caught.message : String(caught)));
-  }, []);
+  }, [localManifest, remoteManifest]);
 
   useEffect(() => {
     if (!state.controlOpen || autoManifestAttempted.current) return;
@@ -301,13 +310,15 @@ export default function Sync() {
   }, [sendManifest, state.controlOpen]);
 
   useEffect(() => {
-    const ids = comparison.filter((item) => item.direction === "pull").map((item) => item.id);
-    if (ids.length === 0) return;
-    const syncKey = ids.sort().join(":");
+    const syncKey = createPullSyncKey(comparison, remoteManifest);
+    if (!syncKey) {
+      autoSyncKey.current = null;
+      return;
+    }
     if (autoSyncKey.current === syncKey) return;
     autoSyncKey.current = syncKey;
     requestChanges();
-  }, [comparison, requestChanges]);
+  }, [comparison, remoteManifest, requestChanges]);
 
   return (
     <div className="sync-page">
@@ -385,7 +396,9 @@ export default function Sync() {
                 <div key={item.id} className="sync-comparison-item">
                   <div className="sync-comparison-main">
                     <span>{item.title}</span>
-                    <span className={`sync-comparison-kind sync-comparison-${item.kind}`}>{item.kind}</span>
+                    <span className={`sync-comparison-kind sync-comparison-${item.kind}`}>
+                      {item.kind === "changed" && !item.mediaChanged ? "metadata changed" : item.kind}
+                    </span>
                     {item.kind === "conflict" ? (
                       <div className="sync-conflict-actions">
                         <button className="btn" onClick={() => resolveConflict(item.id, true)}>Keep This Device</button>

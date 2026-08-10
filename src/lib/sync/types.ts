@@ -1,7 +1,7 @@
 import type { BpmSource, PracticeSection, SyncRevision } from "../db";
 import type { DancerFacingChange } from "../dancerFacing";
 
-export const SYNC_PROTOCOL_VERSION = 2;
+export const SYNC_PROTOCOL_VERSION = 3;
 export const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export type SyncVideoRecord = {
@@ -49,7 +49,14 @@ export type SyncManifestEntry = {
   updatedAt: number;
   deletedAt?: number;
   mediaHash: string | null;
+  thumbnailHash: string | null;
   metadataHash: string;
+};
+
+export type SyncVideoRequest = {
+  videoId: string;
+  mediaHash: string | null;
+  thumbnailHash: string | null;
 };
 
 export type SyncComparisonKind = "new" | "changed" | "deleted" | "same" | "conflict";
@@ -60,6 +67,7 @@ export type SyncComparisonItem = {
   title: string;
   kind: SyncComparisonKind;
   direction: SyncDirection;
+  mediaChanged: boolean;
 };
 
 export type SyncControlMessage =
@@ -78,7 +86,7 @@ export type SyncControlMessage =
   | {
     type: "sync-request";
     protocolVersion: number;
-    videoIds: string[];
+    requests: SyncVideoRequest[];
   }
   | {
     type: "record";
@@ -110,6 +118,11 @@ export type SyncControlMessage =
     type: "file-complete";
     protocolVersion: number;
     transferId: string;
+  }
+  | {
+    type: "record-complete" | "record-applied";
+    protocolVersion: number;
+    videoId: string;
   }
   | {
     type: "cancel" | "error";

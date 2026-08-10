@@ -1,11 +1,10 @@
 import { useParams, useNavigate } from "react-router-dom";
-import { useState, useEffect } from "react";
+import { useState, useEffect, type MouseEvent } from "react";
 import { useVideos } from "../lib/videos";
 import { useWebVideoPlayer } from "../hooks/useWebVideoPlayer";
 import { VideoPlaybackControls } from "../components/VideoPlaybackControls";
 import {
-  getDancerFacingAtTime,
-  shouldMirrorVideo,
+  getDancerTransformAtTime,
   upsertDancerFacingChange,
   type DancerFacing,
 } from "../lib/dancerFacing";
@@ -33,6 +32,7 @@ export default function Practice() {
 
   const { setVideoNode, ...player } = useWebVideoPlayer();
   const [mirrored, setMirrored] = useState(video?.mirrored ?? false);
+  const [pendingFacing, setPendingFacing] = useState<DancerFacing | null>(null);
   const [lastVideoId, setLastVideoId] = useState<string | null>(null);
 
   if (video && video.id !== lastVideoId) {
@@ -64,6 +64,9 @@ export default function Practice() {
       }
 
       switch (e.key) {
+        case "Escape":
+          setPendingFacing(null);
+          break;
         case "m": case "M": {
           const newMirrored = !mirrored;
           setMirrored(newMirrored);
@@ -99,13 +102,13 @@ export default function Practice() {
 
   if (!video) return <div>Video not found</div>;
 
-  const dancerFacing = getDancerFacingAtTime(
+  const dancerTransform = getDancerTransformAtTime(
     video.dancerFacingChanges,
     player.currentTime,
+    mirrored,
   );
-  const effectiveMirrored = shouldMirrorVideo(mirrored, dancerFacing);
 
-  const markDancerFacing = (facing: DancerFacing, time: number) => {
+  const markDancerFacing = (facing: DancerFacing, time: number, anchorX: number) => {
     updateVideo(video.id, {
       dancerFacingChanges: upsertDancerFacingChange(
         video.dancerFacingChanges,
@@ -113,10 +116,30 @@ export default function Practice() {
           id: crypto.randomUUID(),
           time,
           facing,
+          anchorX,
         },
       ),
     });
   };
+
+  const beginDancerFacingMark = (facing: DancerFacing) => {
+    player.pause();
+    setPendingFacing(facing);
+  };
+
+  const placeDancerFacingAnchor = (event: MouseEvent<HTMLVideoElement>) => {
+    if (!pendingFacing) return;
+
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const displayedX = (event.clientX - bounds.left) / bounds.width;
+    const anchorX = dancerTransform.mirrored ? 1 - displayedX : displayedX;
+    const markerTime = Math.round(player.currentTime * 100) / 100;
+
+    markDancerFacing(pendingFacing, markerTime, anchorX);
+    setPendingFacing(null);
+  };
+
+  const transform = `translateX(${dancerTransform.offsetX * 100}%)${dancerTransform.mirrored ? " scaleX(-1)" : ""}`;
 
   const removeDancerFacingChange = (changeId: string) => {
     updateVideo(video.id, {
@@ -205,9 +228,15 @@ export default function Practice() {
               src={video.sourceUri}
               preload="auto"
               playsInline
-              className="practice-video"
-              style={{ transform: effectiveMirrored ? 'scaleX(-1)' : 'none' }}
+              className={`practice-video ${pendingFacing ? "placing-dancer-anchor" : ""}`}
+              style={{ transform }}
+              onClick={placeDancerFacingAnchor}
             />
+            {pendingFacing && (
+              <div className="dancer-anchor-prompt" role="status">
+                Click dancer to place {pendingFacing} marker · Esc cancels
+              </div>
+            )}
           </div>
           
           <VideoPlaybackControls
@@ -215,7 +244,7 @@ export default function Practice() {
             video={video}
             mirrored={mirrored}
             onMirroredChange={(m) => { setMirrored(m); updateVideo(video.id, { mirrored: m }); }}
-            onMarkDancerFacing={markDancerFacing}
+            onBeginDancerFacingMark={beginDancerFacingMark}
             onRemoveDancerFacingChange={removeDancerFacingChange}
             showTapBpm={isEditingTitle}
             onBpmChange={(bpm) => updateVideo(video.id, { bpm, countSeconds: 60 / bpm })}

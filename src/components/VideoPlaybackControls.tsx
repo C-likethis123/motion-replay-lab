@@ -18,7 +18,7 @@ type VideoPlaybackControlsProps = {
   video: DanceVideo;
   mirrored: boolean;
   onMirroredChange: (mirrored: boolean) => void;
-  onMarkDancerFacing: (facing: DancerFacing, time: number) => void;
+  onBeginDancerFacingMark: (facing: DancerFacing) => void;
   onRemoveDancerFacingChange: (id: string) => void;
 
   showTapBpm?: boolean;
@@ -31,7 +31,7 @@ export const VideoPlaybackControls = memo(function VideoPlaybackControls({
   video,
   mirrored,
   onMirroredChange,
-  onMarkDancerFacing,
+  onBeginDancerFacingMark,
   onRemoveDancerFacingChange,
   showTapBpm = false,
   onBpmChange,
@@ -46,7 +46,6 @@ export const VideoPlaybackControls = memo(function VideoPlaybackControls({
     video.dancerFacingChanges,
     currentTime,
   );
-  const markerTime = Math.round(currentTime * 100) / 100;
 
   const jumpCounts = useCallback((counts: number) => {
     if (!video.countSeconds) return;
@@ -128,14 +127,14 @@ export const VideoPlaybackControls = memo(function VideoPlaybackControls({
           <button
             type="button"
             className={`facing-button ${dancerFacing === "front" ? "active" : ""}`}
-            onClick={() => onMarkDancerFacing("front", markerTime)}
+            onClick={() => onBeginDancerFacingMark("front")}
           >
             Mark front
           </button>
           <button
             type="button"
             className={`facing-button ${dancerFacing === "back" ? "active" : ""}`}
-            onClick={() => onMarkDancerFacing("back", markerTime)}
+            onClick={() => onBeginDancerFacingMark("back")}
           >
             Mark back
           </button>

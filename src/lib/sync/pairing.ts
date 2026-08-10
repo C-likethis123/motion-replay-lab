@@ -65,6 +65,16 @@ type BinaryListener = (data: ArrayBuffer) => void;
 
 const sessionTtlMs = 5 * 60 * 1000;
 
+export function binaryChunkPayloadSize(maxMessageSize?: number) {
+  const headerBytes = 4;
+  const fallbackMessageSize = 16 * 1024;
+  const preferredMessageSize = 64 * 1024;
+  const messageSize = maxMessageSize && maxMessageSize > 0
+    ? Math.min(maxMessageSize, preferredMessageSize)
+    : fallbackMessageSize;
+  return Math.max(1, messageSize - headerBytes);
+}
+
 export function getBrowserPairingSupport() {
   const missing: string[] = [];
   if (!window.isSecureContext) missing.push("HTTPS or localhost");
@@ -183,6 +193,10 @@ export class PairingConnection {
   sendBinary(data: ArrayBuffer) {
     if (this.binary?.readyState !== "open") throw new Error("Binary channel is not open");
     this.binary.send(data);
+  }
+
+  getBinaryChunkPayloadSize() {
+    return binaryChunkPayloadSize(this.pc?.sctp?.maxMessageSize);
   }
 
   get binaryBufferedAmount() {

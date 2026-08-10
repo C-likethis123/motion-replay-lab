@@ -1,10 +1,15 @@
 import { db, type VideoMetadata } from "../db";
 import { prepareVideoForSync } from "./manifest";
-import { PairingConnection } from "./pairing";
+import type { PairingConnection } from "./pairing";
 import { requestStorageReadiness, sha256Blob } from "./storage";
-import { SYNC_PROTOCOL_VERSION, type SyncControlMessage, type SyncTransferProgress, type SyncVideoRecord } from "./types";
+import {
+  SYNC_PROTOCOL_VERSION,
+  type SyncControlMessage,
+  type SyncTransferProgress,
+  type SyncVideoRecord,
+  type SyncVideoRequest,
+} from "./types";
 
-const CHUNK_SIZE = 256 * 1024;
 const ACK_INTERVAL = 1024 * 1024;
 const MAX_BUFFERED_AMOUNT = 4 * 1024 * 1024;
 
@@ -32,10 +37,13 @@ export class SyncTransferEngine {
   private pendingRecords = new Map<string, SyncVideoRecord>();
   private incoming: IncomingTransfer | null = null;
   private completionResolvers = new Map<string, () => void>();
+  private recordResolvers = new Map<string, () => void>();
   private startResolvers = new Map<string, () => void>();
   private acknowledgementResolvers = new Map<string, { target: number; resolve: () => void }>();
   private sendingProgress = new Map<string, SyncTransferProgress>();
   private receivingProgress: SyncTransferProgress | null = null;
+  private queuedVideoIds = new Set<string>();
+  private sendQueue: Promise<void> = Promise.resolve();
   private unsubscribers: (() => void)[] = [];
   private connection: PairingConnection;
   private callbacks: TransferCallbacks;
@@ -56,18 +64,33 @@ export class SyncTransferEngine {
     this.unsubscribers = [];
   }
 
-  requestVideos(videoIds: string[]) {
-    this.connection.sendControl({ type: "sync-request", protocolVersion: SYNC_PROTOCOL_VERSION, videoIds });
+  requestVideos(requests: SyncVideoRequest[]) {
+    this.connection.sendControl({ type: "sync-request", protocolVersion: SYNC_PROTOCOL_VERSION, requests });
   }
 
-  async sendVideos(videoIds: string[]) {
-    for (const videoId of videoIds) await this.sendVideo(videoId);
+  async sendVideos(requests: SyncVideoRequest[]) {
+    const queuedRequests = requests.filter((request) => {
+      if (this.queuedVideoIds.has(request.videoId)) return false;
+      this.queuedVideoIds.add(request.videoId);
+      return true;
+    });
+    if (queuedRequests.length === 0) return this.sendQueue;
+
+    const operation = this.sendQueue.then(async () => {
+      for (const request of queuedRequests) await this.sendVideo(request);
+    });
+    this.sendQueue = operation
+      .catch(() => undefined)
+      .finally(() => {
+        queuedRequests.forEach((request) => this.queuedVideoIds.delete(request.videoId));
+      });
+    return operation;
   }
 
   private async handleControlMessage(message: SyncControlMessage) {
     switch (message.type) {
       case "sync-request":
-        for (const videoId of message.videoIds) await this.sendVideo(videoId);
+        await this.sendVideos(message.requests);
         break;
       case "record":
         await this.receiveRecord(message.record);
@@ -85,9 +108,22 @@ export class SyncTransferEngine {
         await this.finishIncomingFile(message.transferId);
         break;
       case "file-complete":
-        if (this.sendingProgress.get(message.transferId)?.kind === "video") this.callbacks.onComplete();
         this.completionResolvers.get(message.transferId)?.();
         this.completionResolvers.delete(message.transferId);
+        break;
+      case "record-complete":
+        await this.applyPendingRecord(message.videoId);
+        this.connection.sendControl({
+          type: "record-applied",
+          protocolVersion: SYNC_PROTOCOL_VERSION,
+          videoId: message.videoId,
+        });
+        this.libraryChanged();
+        break;
+      case "record-applied":
+        this.recordResolvers.get(message.videoId)?.();
+        this.recordResolvers.delete(message.videoId);
+        this.callbacks.onComplete();
         break;
       case "cancel":
       case "error":
@@ -98,21 +134,30 @@ export class SyncTransferEngine {
     }
   }
 
-  private async sendVideo(videoId: string) {
-    const metadata = await db.videos.get(videoId);
+  private async sendVideo(request: SyncVideoRequest) {
+    const metadata = await db.videos.get(request.videoId);
     if (!metadata) return;
     const record = await syncRecordFromMetadata(metadata);
+    const applied = new Promise<void>((resolve) => this.recordResolvers.set(record.id, resolve));
     this.connection.sendControl({ type: "record", protocolVersion: SYNC_PROTOCOL_VERSION, record });
 
-    if (record.deletedAt) return;
-    const thumbnail = await db.thumbnailBlobs.get(videoId);
-    if (thumbnail && record.thumbnail) await this.sendFile(videoId, record.title, "thumbnail", thumbnail.blob, record.thumbnail.sha256);
-    const video = await db.videoBlobs.get(videoId);
-    if (!video) throw new Error(`Video file missing for ${record.title}`);
-    await this.sendFile(videoId, record.title, "video", video.blob, record.media.sha256);
+    if (!record.deletedAt) {
+      const thumbnail = await db.thumbnailBlobs.get(record.id);
+      if (thumbnail && record.thumbnail && record.thumbnail.sha256 !== request.thumbnailHash) {
+        await this.sendFile(record.id, record.title, "thumbnail", thumbnail.blob, record.thumbnail.sha256);
+      }
+      if (record.media.sha256 !== request.mediaHash) {
+        const video = await db.videoBlobs.get(record.id);
+        if (!video) throw new Error(`Video file missing for ${record.title}`);
+        await this.sendFile(record.id, record.title, "video", video.blob, record.media.sha256);
+      }
+    }
+    this.connection.sendControl({ type: "record-complete", protocolVersion: SYNC_PROTOCOL_VERSION, videoId: record.id });
+    await applied;
   }
 
   private async sendFile(videoId: string, title: string, kind: "thumbnail" | "video", blob: Blob, sha256: string) {
+    const chunkSize = this.connection.getBinaryChunkPayloadSize();
     const transferId = crypto.randomUUID();
     this.sendingProgress.set(transferId, { direction: "sending", videoId, title, kind, completedBytes: 0, totalBytes: blob.size });
     this.publishSendingProgress();
@@ -129,13 +174,13 @@ export class SyncTransferEngine {
       kind,
       size: blob.size,
       sha256,
-      chunkSize: CHUNK_SIZE,
+      chunkSize,
     });
     await started;
-    for (let offset = 0; offset < blob.size; offset += CHUNK_SIZE) {
+    for (let offset = 0; offset < blob.size; offset += chunkSize) {
       await this.connection.waitForBinaryDrain(MAX_BUFFERED_AMOUNT);
-      const payload = await blob.slice(offset, Math.min(offset + CHUNK_SIZE, blob.size)).arrayBuffer();
-      this.connection.sendBinary(encodeChunk(Math.floor(offset / CHUNK_SIZE), payload));
+      const payload = await blob.slice(offset, Math.min(offset + chunkSize, blob.size)).arrayBuffer();
+      this.connection.sendBinary(encodeChunk(Math.floor(offset / chunkSize), payload));
     }
     await acknowledged;
     this.connection.sendControl({ type: "file-end", protocolVersion: SYNC_PROTOCOL_VERSION, transferId });
@@ -145,18 +190,23 @@ export class SyncTransferEngine {
   }
 
   private async receiveRecord(record: SyncVideoRecord) {
-    if (record.deletedAt) {
-      const existing = await db.videos.get(record.id);
-      const metadata = metadataFromRecord(record);
-      await db.transaction("rw", [db.videos, db.videoBlobs, db.thumbnailBlobs], async () => {
-        await db.videos.put({ ...existing, ...metadata });
-        await db.videoBlobs.delete(record.id);
-        await db.thumbnailBlobs.delete(record.id);
-      });
-      this.libraryChanged();
-      return;
-    }
     this.pendingRecords.set(record.id, record);
+  }
+
+  private async applyPendingRecord(videoId: string) {
+    const record = this.pendingRecords.get(videoId);
+    if (!record) throw new Error("Received record completion without metadata");
+    const existing = await db.videos.get(videoId);
+    await db.transaction("rw", [db.videos, db.videoBlobs, db.thumbnailBlobs], async () => {
+      await db.videos.put({ ...existing, ...metadataFromRecord(record) });
+      if (record.deletedAt) {
+        await db.videoBlobs.delete(videoId);
+        await db.thumbnailBlobs.delete(videoId);
+      } else if (!record.thumbnail) {
+        await db.thumbnailBlobs.delete(videoId);
+      }
+    });
+    this.pendingRecords.delete(videoId);
   }
 
   private async startIncomingFile(message: Extract<SyncControlMessage, { type: "file-start" }>) {
@@ -244,14 +294,9 @@ export class SyncTransferEngine {
       throw new Error("Received file checksum failed");
     }
 
-    const record = this.pendingRecords.get(incoming.videoId)!;
-    await db.transaction("rw", [db.videos, db.videoBlobs, db.thumbnailBlobs, db.syncTransfers, db.syncChunks], async () => {
+    await db.transaction("rw", [db.videoBlobs, db.thumbnailBlobs, db.syncTransfers, db.syncChunks], async () => {
       if (incoming.kind === "thumbnail") await db.thumbnailBlobs.put({ id: incoming.videoId, blob });
-      if (incoming.kind === "video") {
-        await db.videoBlobs.put({ id: incoming.videoId, blob });
-        await db.videos.put(metadataFromRecord(record));
-        this.pendingRecords.delete(incoming.videoId);
-      }
+      if (incoming.kind === "video") await db.videoBlobs.put({ id: incoming.videoId, blob });
       await db.syncChunks.where("transferId").equals(transferId).delete();
       await db.syncTransfers.delete(transferId);
     });
@@ -259,7 +304,6 @@ export class SyncTransferEngine {
     this.receivingProgress = null;
     this.publishProgress();
     this.connection.sendControl({ type: "file-complete", protocolVersion: SYNC_PROTOCOL_VERSION, transferId });
-    if (incoming.kind === "video") this.libraryChanged();
   }
 
   private async discardIncoming(transferId: string) {

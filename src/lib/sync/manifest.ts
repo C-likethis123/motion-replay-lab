@@ -1,6 +1,41 @@
 import { db, type VideoMetadata } from "../db";
 import { sha256Blob } from "./storage";
-import type { SyncComparisonItem, SyncManifestEntry } from "./types";
+import type { SyncComparisonItem, SyncManifestEntry, SyncVideoRequest } from "./types";
+
+export function createSyncVideoRequest(
+  videoId: string,
+  destinationManifest: SyncManifestEntry[] | null,
+): SyncVideoRequest {
+  const destination = destinationManifest?.find((entry) => entry.id === videoId);
+  return {
+    videoId,
+    mediaHash: destination?.mediaHash ?? null,
+    thumbnailHash: destination?.thumbnailHash ?? null,
+  };
+}
+
+export function createPullSyncKey(
+  comparison: SyncComparisonItem[],
+  remoteManifest: SyncManifestEntry[] | null,
+) {
+  const remoteById = new Map(remoteManifest?.map((entry) => [entry.id, entry]) ?? []);
+  const pulls = comparison
+    .filter((item) => item.direction === "pull")
+    .map((item) => remoteById.get(item.id))
+    .filter((entry): entry is SyncManifestEntry => !!entry)
+    .sort((left, right) => left.id.localeCompare(right.id));
+
+  if (pulls.length === 0) return null;
+  return JSON.stringify(pulls.map((entry) => [
+    entry.id,
+    entry.revision.counter,
+    entry.revision.deviceId,
+    entry.metadataHash,
+    entry.mediaHash,
+    entry.thumbnailHash,
+    entry.deletedAt,
+  ]));
+}
 
 export async function createSyncManifest(): Promise<SyncManifestEntry[]> {
   const videos = await db.videos.toArray();
@@ -56,6 +91,7 @@ async function createManifestEntry(video: VideoMetadata): Promise<SyncManifestEn
     updatedAt: prepared.updatedAt,
     deletedAt: prepared.deletedAt,
     mediaHash: prepared.media?.sha256 ?? null,
+    thumbnailHash: prepared.thumbnail?.sha256 ?? null,
     metadataHash: await hashMetadata(prepared),
   };
 }
@@ -70,22 +106,40 @@ async function hashMetadata(video: VideoMetadata) {
 
 function compareEntry(local: SyncManifestEntry | undefined, remote: SyncManifestEntry | undefined): SyncComparisonItem {
   if (!local && remote) {
-    return { id: remote.id, title: remote.title, kind: remote.deletedAt ? "deleted" : "new", direction: "pull" };
+    return {
+      id: remote.id,
+      title: remote.title,
+      kind: remote.deletedAt ? "deleted" : "new",
+      direction: "pull",
+      mediaChanged: !remote.deletedAt,
+    };
   }
   if (local && !remote) {
-    return { id: local.id, title: local.title, kind: local.deletedAt ? "deleted" : "new", direction: "push" };
+    return {
+      id: local.id,
+      title: local.title,
+      kind: local.deletedAt ? "deleted" : "new",
+      direction: "push",
+      mediaChanged: !local.deletedAt,
+    };
   }
 
   const localEntry = local!;
   const remoteEntry = remote!;
   if (localEntry.deletedAt && remoteEntry.deletedAt) {
-    return { id: localEntry.id, title: localEntry.title, kind: "deleted", direction: "none" };
+    return { id: localEntry.id, title: localEntry.title, kind: "deleted", direction: "none", mediaChanged: false };
   }
   if (sameEntry(localEntry, remoteEntry)) {
-    return { id: localEntry.id, title: localEntry.title, kind: "same", direction: "none" };
+    return { id: localEntry.id, title: localEntry.title, kind: "same", direction: "none", mediaChanged: false };
   }
   if (localEntry.revision.counter === remoteEntry.revision.counter) {
-    return { id: localEntry.id, title: localEntry.title, kind: "conflict", direction: "resolve" };
+    return {
+      id: localEntry.id,
+      title: localEntry.title,
+      kind: "conflict",
+      direction: "resolve",
+      mediaChanged: localEntry.mediaHash !== remoteEntry.mediaHash,
+    };
   }
 
   const remoteIsNewer = remoteEntry.revision.counter > localEntry.revision.counter;
@@ -95,6 +149,7 @@ function compareEntry(local: SyncManifestEntry | undefined, remote: SyncManifest
     title: newer.title,
     kind: newer.deletedAt ? "deleted" : "changed",
     direction: remoteIsNewer ? "pull" : "push",
+    mediaChanged: localEntry.mediaHash !== remoteEntry.mediaHash,
   };
 }
 

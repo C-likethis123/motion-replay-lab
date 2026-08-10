@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   findDancerFacingChangeNearTime,
   getDancerFacingAtTime,
+  getDancerTransformAtTime,
   shouldMirrorVideo,
   upsertDancerFacingChange,
   type DancerFacingChange,
@@ -37,6 +38,30 @@ describe("getDancerFacingAtTime", () => {
 
   it("finds latest marker without requiring sorted input", () => {
     expect(getDancerFacingAtTime(changes, 25)).toBe("front");
+  });
+});
+
+describe("getDancerTransformAtTime", () => {
+  it("keeps dancer position fixed when changing from normal to mirrored", () => {
+    expect(getDancerTransformAtTime([
+      { id: "back", time: 10, facing: "back", anchorX: 0.75 },
+    ], 10, false)).toEqual({ mirrored: true, offsetX: 0.5 });
+  });
+
+  it("accumulates offsets so later flips stay continuous", () => {
+    const transform = getDancerTransformAtTime([
+      { id: "back", time: 10, facing: "back", anchorX: 0.75 },
+      { id: "front", time: 20, facing: "front", anchorX: 0.6 },
+    ], 20, false);
+
+    expect(transform.mirrored).toBe(false);
+    expect(transform.offsetX).toBeCloseTo(0.3);
+  });
+
+  it("keeps legacy marker behavior when anchor is missing", () => {
+    expect(getDancerTransformAtTime([
+      { id: "back", time: 10, facing: "back" },
+    ], 10, false)).toEqual({ mirrored: true, offsetX: 0 });
   });
 });
 
