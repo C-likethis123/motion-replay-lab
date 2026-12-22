@@ -1,9 +1,7 @@
 /* Custom utility classes or layout styles */
 .app-container {
-  max-width: 1200px;
-  width: 100%;
-  margin: 0 auto;
-  padding: var(--spacing-screen);
+  margin-inline: var(--spacing-page-inline);
+  padding-block: var(--spacing-screen);
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -11,7 +9,7 @@
 
 @media (max-width: 767px) {
   .app-container {
-    padding: var(--spacing-md);
+    padding-block: var(--spacing-md);
   }
 }
 
